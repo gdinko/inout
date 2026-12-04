@@ -73,12 +73,45 @@ trait ManageAWB
      * @return mixed
      * @throws InoutException
      */
-    public function awbHistory(string $awbNumber, string $lang = null): mixed
+    public function awbHistory(string $awbNumber, ?string $lang = null): mixed
     {
-        return $this->get("get-status/history/$awbNumber", [
+        return $this->get('get-status/history/' . rawurlencode($awbNumber), [
             'testMode' => $this->getTestMode(),
             'lang' => $lang,
         ]);
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     * @throws InoutException
+     */
+    public function getShipmentHistory(string $awbNumber, ?string $lang = null): array
+    {
+        $response = $this->awbHistory($awbNumber, $lang);
+        $history = $response['statusesHistory'] ?? null;
+
+        if (! is_array($history) || array_values($history) !== $history) {
+            throw new InoutException('Unexpected Inout shipment history response.');
+        }
+
+        foreach ($history as $event) {
+            if (! is_array($event) || ! is_string($event['STATUS'] ?? null)) {
+                throw new InoutException('Unexpected Inout tracking event.');
+            }
+        }
+
+        return $history;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     * @throws InoutException
+     */
+    public function getLatestTrackingEvent(string $awbNumber, ?string $lang = null): ?array
+    {
+        $history = $this->getShipmentHistory($awbNumber, $lang);
+
+        return array_pop($history);
     }
 
     /**

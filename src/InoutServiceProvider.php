@@ -10,6 +10,7 @@ use Mchervenkov\Inout\Commands\SyncCompanyCouriers;
 use Mchervenkov\Inout\Commands\SyncCounties;
 use Mchervenkov\Inout\Commands\SyncCountries;
 use Mchervenkov\Inout\Commands\SyncCourierOffices;
+use Mchervenkov\Inout\Commands\TrackCarrierInout;
 
 class InoutServiceProvider extends ServiceProvider
 {
@@ -47,6 +48,7 @@ class InoutServiceProvider extends ServiceProvider
                 SyncCounties::class,
                 MapInoutCities::class,
                 GetInoutApiStatus::class,
+                TrackCarrierInout::class,
             ]);
         }
     }
