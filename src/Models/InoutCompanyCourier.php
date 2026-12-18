@@ -47,6 +47,7 @@ class InoutCompanyCourier extends Model
      */
     public function offices(): HasMany
     {
-        return $this->hasMany(InoutCourierOffice::class, 'courier_id', 'courier_id');
+        return $this->hasMany(InoutCourierOffice::class, 'courier_id', 'courier_id')
+            ->where('is_active', true);
     }
 }

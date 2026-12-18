@@ -5,11 +5,13 @@ namespace Mchervenkov\Inout\Commands;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Mchervenkov\Inout\Exceptions\InoutException;
 use Mchervenkov\Inout\Inout;
 use Mchervenkov\Inout\Models\InoutCompanyCourier;
 use Mchervenkov\Inout\Models\InoutCourierOffice;
+use RuntimeException;
 
 class SyncCourierOffices extends Command
 {
@@ -48,7 +50,7 @@ class SyncCourierOffices extends Command
      *
      * @return int
      */
-    public function handle()
+    public function handle(): int
     {
 
         if (! Schema::hasTable('inout_company_couriers')) {
@@ -70,15 +72,13 @@ class SyncCourierOffices extends Command
 
         try {
 
-            $this->clear();
-
             $inout = $this->initInoutClient();
 
             $this->insertOffices($inout, $companyCourier);
 
             $this->info(PHP_EOL . 'Status: ' . self::API_STATUS_OK);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
 
             $this->newLine();
             $this->error('Status: ' . self::API_STATUS_NOT_OK);
@@ -104,25 +104,43 @@ class SyncCourierOffices extends Command
 
         $response = $inout->getCourierOffices($companyCourier->courier_id);
 
-        if (! empty($response)) {
+        if (! is_array($response) || $response === []) {
+            throw new RuntimeException('Empty or invalid InOut office response.');
+        }
 
-            $bar = $this->output->createProgressBar(
-                count($response)
-            );
+        DB::transaction(function () use ($response, $companyCourier): void {
+            $bar = $this->output->createProgressBar(count($response));
 
-            foreach ($response as $office) {
-                InoutCourierOffice::query()->updateOrCreate(
-                    [
-                        'courier_id' => $companyCourier->courier_id,
-                        'office_id' => data_get($office, 'ID'),
-                    ],
-                    $this->getOfficeData($office)
-                );
+            foreach ($response as $row) {
+                if (! is_array($row) || ! filter_var($row['ID'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                    throw new RuntimeException('Invalid InOut office identifier.');
+                }
+
+                if ((int) ($row['COURIER_ID'] ?? 0) !== (int) $companyCourier->courier_id) {
+                    throw new RuntimeException('Unexpected InOut courier identifier.');
+                }
+
+                $office = InoutCourierOffice::query()->firstOrNew([
+                    'courier_id' => $companyCourier->courier_id,
+                    'office_id' => $row['ID'],
+                ]);
+                $office->fill($this->getOfficeData($row));
+                if ((int) $office->courier_id === InoutCourierOffice::ACS_COURIER_ID) {
+                    $office->city_uuid = $office->acsCityUuid()
+                        ?? throw new RuntimeException('Missing ACS city group.');
+                }
+                $office->is_active = true;
+                $office->updated_at = now();
+                if (! $office->save()) {
+                    throw new RuntimeException('Failed to save InOut office.');
+                }
+
                 $bar->advance();
             }
 
+            $this->clear();
             $bar->finish();
-        }
+        });
     }
 
     /**
@@ -130,17 +148,24 @@ class SyncCourierOffices extends Command
      *
      * @return void
      */
-    protected function clear()
+    protected function clear(): void
     {
-        if ($days = $this->option('clear')) {
+        $days = (int) $this->option('clear');
+        if ($days > 0) {
             $clearDate = Carbon::now()->subDays($days)->format('Y-m-d H:i:s');
 
             $this->info("-> Inout Company Courier Offices: Clearing entries older than: $clearDate");
 
-            InoutCourierOffice::query()
-                ->where('courier_id', $this->argument('courier_id'))
-                ->where('updated_at', '<=', $clearDate)
-                ->delete();
+            $courierId = (int) $this->argument('courier_id');
+            $stale = InoutCourierOffice::query()
+                ->where('courier_id', $courierId)
+                ->where('updated_at', '<=', $clearDate);
+
+            if ($courierId === InoutCourierOffice::ACS_COURIER_ID) {
+                $stale->where('is_active', true)->update(['is_active' => false]);
+            } else {
+                $stale->delete();
+            }
         }
     }
 
@@ -170,6 +195,9 @@ class SyncCourierOffices extends Command
             'courier_id' => data_get($data, 'COURIER_ID'),
             'courier_office_id' => data_get($data, 'COURIER_OFFICE_ID'),
             'group_city_id' => data_get($data, 'GROUP_CITY_ID'),
+            'geocoded_city_name_local' => data_get($data, 'GEOCODED_CITY_NAME_LOCAL'),
+            'geocoded_city_name_latin' => data_get($data, 'GEOCODED_CITY_NAME_LATIN'),
+            'geocoded_county_local' => data_get($data, 'GEOCODED_COUNTY_LOCAL'),
             'office_name' => data_get($data, 'OFFICE_NAME'),
             'courier_office_code' => data_get($data, 'COURIER_OFFICE_CODE'),
             'city_name' => data_get($data, 'CITY_NAME'),

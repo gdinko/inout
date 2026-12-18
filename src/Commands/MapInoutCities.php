@@ -49,7 +49,7 @@ class MapInoutCities extends Command
      *
      * @return int
      */
-    public function handle()
+    public function handle(): int
     {
         $this->info('-> Inout Map Cities');
 
@@ -110,10 +110,17 @@ class MapInoutCities extends Command
             return false;
         }
 
+        $isAcs = $countryCode === 'GR' && (int) $courier->courier_id === InoutCourierOffice::ACS_COURIER_ID;
         $hasMissingCities = false;
 
         foreach ($courier->offices as $office) {
-            if ($office->city === null && $office->groupCity === null) {
+            if ($isAcs && ! $office->acsCityUuid()) {
+                $this->error("Missing ACS city group: office_id={$office->office_id}.");
+
+                return false;
+            }
+
+            if ($office->city === null && $office->groupCity === null && ! ($isAcs && filled($office->geocoded_city_name_local))) {
                 $this->error("Missing city: office_id={$office->office_id}, city_id={$office->city_id}. Sync cities before mapping.");
                 $hasMissingCities = true;
             }
@@ -123,7 +130,7 @@ class MapInoutCities extends Command
             return false;
         }
 
-        return DB::transaction(function () use ($inout, $countryCode, $courier): bool {
+        return DB::transaction(function () use ($inout, $countryCode, $courier, $isAcs): bool {
 
             if ($courier) {
 
@@ -142,8 +149,24 @@ class MapInoutCities extends Command
 
                     try {
 
+                        $mappedGroups = [];
+
                         /** @var InoutCourierOffice $office */
                         foreach ($courier->offices as $office) {
+
+                            if ($isAcs) {
+                                $groupId = (int) $office->group_city_id;
+                                if (! isset($mappedGroups[$groupId])) {
+                                    $this->mapAcsGroup($office, $inout->getSignature());
+                                    $mappedGroups[$groupId] = true;
+                                }
+
+                                $office->city_uuid = $office->acsCityUuid();
+                                $office->save();
+                                $bar->advance();
+
+                                continue;
+                            }
 
                             $city = $office->city ?? $office->groupCity;
                             $postCode = $office->post_code ?? $city->postal_code ?? '';
@@ -207,6 +230,30 @@ class MapInoutCities extends Command
 
             return true;
         });
+    }
+
+    private function mapAcsGroup(InoutCourierOffice $office, string $signature): void
+    {
+        $city = $office->groupCity ?? $office->city;
+        $name = $office->geocoded_city_name_local ?: ($city?->name_local ?: $city?->name_en);
+        if (blank($name)) {
+            throw new \RuntimeException("Missing ACS city name: office_id={$office->office_id}.");
+        }
+
+        $nameSlug = $this->getSlug($office->geocoded_city_name_latin ?: $name);
+
+        CarrierCityMap::query()->updateOrCreate([
+            'carrier_signature' => $signature,
+            'country_code' => 'GR',
+            'carrier_city_id' => $office->group_city_id,
+            'post_code' => '',
+        ], [
+            'name' => $name,
+            'name_slug' => $nameSlug,
+            'slug' => "gr-{$nameSlug}-{$office->group_city_id}",
+            'region' => $office->geocoded_county_local ?: ($city?->county_name ?: $office->region),
+            'uuid' => $office->acsCityUuid(),
+        ]);
     }
 
     /**

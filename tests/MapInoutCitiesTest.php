@@ -42,7 +42,7 @@ it('maps cities with a lowercase country code', function (): void {
     $this->artisan('inout:map-cities', ['courier_id' => 19, 'country_code' => 'gr'])
         ->assertExitCode(0);
 
-    $mapping = CarrierCityMap::where('carrier_city_id', 21961326)->firstOrFail();
+    $mapping = CarrierCityMap::where('carrier_city_id', 1)->where('post_code', '')->firstOrFail();
     expect($mapping->name)->toBe('Athens');
     expect(InoutCourierOffice::first()->city_uuid)->toBe($mapping->uuid);
 });
@@ -57,7 +57,7 @@ it('uses the group city without changing original identifiers or the office post
         ->assertExitCode(0);
 
     $office = InoutCourierOffice::first();
-    $mapping = CarrierCityMap::where('post_code', '101')->firstOrFail();
+    $mapping = CarrierCityMap::where('post_code', '')->firstOrFail();
     expect($office->city_id)->toBe(21961326);
     expect($office->group_city_id)->toBe(1);
     expect($office->post_code)->toBe('101');
@@ -83,4 +83,38 @@ it('rolls back mappings when saving an office fails', function (): void {
 
     expect(CarrierCityMap::first()->name)->toBe('Old');
     expect(InoutCourierOffice::first()->city_uuid)->toBe('old-uuid');
+});
+
+it('groups ACS points across postcodes and keeps distinct groups with identical names', function (): void {
+    InoutCity::create(['city_id' => 21961326, 'name_en' => 'Wrong']);
+    $office = InoutCourierOffice::first();
+    $office->update([
+        'post_code' => '100', 'geocoded_city_name_local' => 'ΑΘΗΝΑ',
+        'geocoded_city_name_latin' => 'Athens', 'geocoded_county_local' => 'ΑΤΤΙΚΗΣ',
+    ]);
+    foreach ([2 => 1, 3 => 2] as $id => $group) {
+        $office->replicate()->fill([
+            'office_id' => $id, 'city_id' => $id, 'group_city_id' => $group, 'post_code' => '200',
+        ])->save();
+    }
+
+    $this->artisan('inout:map-cities 19 GR')->assertExitCode(0);
+    $this->artisan('inout:map-cities 19 GR')->assertExitCode(0);
+
+    $mapping = CarrierCityMap::where('uuid', $office->acsCityUuid())->sole();
+    expect($mapping->name)->toBe('ΑΘΗΝΑ')
+        ->and($mapping->region)->toBe('ΑΤΤΙΚΗΣ')
+        ->and($mapping->name_slug)->toBe('athens')
+        ->and(InoutCourierOffice::where('city_uuid', $mapping->uuid)->count())->toBe(2)
+        ->and(InoutCourierOffice::where('office_id', 3)->first()->city_uuid)->not->toBe($mapping->uuid);
+});
+
+it('preserves postcode mapping for other couriers', function (): void {
+    InoutCompanyCourier::query()->update(['courier_id' => 653]);
+    InoutCourierOffice::query()->update(['courier_id' => 653, 'post_code' => '101']);
+    InoutCity::create(['city_id' => 21961326, 'name_en' => 'Athens']);
+
+    $this->artisan('inout:map-cities 653 GR')->assertExitCode(0);
+
+    expect(CarrierCityMap::where('carrier_city_id', 21961326)->sole()->post_code)->toBe('101');
 });

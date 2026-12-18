@@ -4,10 +4,13 @@ namespace Mchervenkov\Inout\Commands;
 
 use Carbon\Carbon;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Mchervenkov\Inout\Exceptions\InoutException;
 use Mchervenkov\Inout\Hydrators\City;
 use Mchervenkov\Inout\Inout;
 use Mchervenkov\Inout\Models\InoutCity;
+use RuntimeException;
 
 class SyncCities extends Command
 {
@@ -46,15 +49,13 @@ class SyncCities extends Command
      *
      * @return int
      */
-    public function handle()
+    public function handle(): int
     {
         $countryId = $this->argument('country_id');
 
         $this->info('-> Inout Cities');
 
         try {
-
-            $this->clear();
 
             $inout = $this->initInoutClient();
             $city = $this->initCityHydrator();
@@ -63,7 +64,7 @@ class SyncCities extends Command
 
             $this->info(PHP_EOL . 'Status: ' . self::API_STATUS_OK);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
 
             $this->newLine();
             $this->error('Status: ' . self::API_STATUS_NOT_OK);
@@ -88,19 +89,36 @@ class SyncCities extends Command
     {
         $response = $inout->getCities($city, $countryId);
 
-        if (! empty($response)) {
+        if (! is_array($response) || $response === []) {
+            throw new RuntimeException('Empty or invalid InOut city response.');
+        }
 
-            $bar = $this->output->createProgressBar(
-                count($response)
-            );
+        DB::transaction(function () use ($response, $countryId): void {
+            $bar = $this->output->createProgressBar(count($response));
 
-            foreach ($response as $city) {
-                InoutCity::create($this->getCityData($city));
+            foreach ($response as $row) {
+                if (! is_array($row) || ! filter_var($row['ID'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                    throw new RuntimeException('Invalid InOut city identifier.');
+                }
+
+                $record = InoutCity::query()
+                    ->where(function (Builder $query) use ($countryId): void {
+                        $query->where('country_id', $countryId)->orWhereNull('country_id');
+                    })
+                    ->firstOrNew(['city_id' => $row['ID']]);
+                $record->fill($this->getCityData($row));
+                $record->country_id = $countryId;
+                $record->updated_at = now();
+                if (! $record->save()) {
+                    throw new RuntimeException('Failed to save InOut city.');
+                }
+
                 $bar->advance();
             }
 
+            $this->clear($countryId);
             $bar->finish();
-        }
+        });
     }
 
     /**
@@ -108,15 +126,17 @@ class SyncCities extends Command
      *
      * @return void
      */
-    protected function clear()
+    protected function clear(int $countryId): void
     {
-        if ($days = $this->option('clear')) {
+        $days = (int) $this->option('clear');
+        if ($days > 0) {
             $clearDate = Carbon::now()->subDays($days)->format('Y-m-d H:i:s');
 
             $this->info("-> Inout Cities : Clearing entries older than: $clearDate");
 
             InoutCity::query()
-                ->where('created_at', '<=', $clearDate)
+                ->where('country_id', $countryId)
+                ->where('updated_at', '<=', $clearDate)
                 ->delete();
         }
     }
@@ -153,6 +173,7 @@ class SyncCities extends Command
     {
         return [
             'city_id' => data_get($data, 'ID'),
+            'group_city_id' => (int) data_get($data, 'GROUP_CITY_ID') ?: null,
             'county_id' => data_get($data, 'COUNTY_ID'),
             'postal_code' => data_get($data, 'POSTAL_CODE'),
             'name_local' => data_get($data, 'CITY_NAME_LOCAL'),

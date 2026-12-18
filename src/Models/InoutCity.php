@@ -12,6 +12,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * Mchervenkov\Inout\Models\InoutCity
  *
  * @property int $id
+ * @property int|null $country_id
+ * @property int|null $group_city_id
  * @property int $city_id
  * @property int $county_id
  * @property string $postal_code
@@ -35,6 +37,8 @@ class InoutCity extends Model
 
     protected $fillable = [
         'city_id',
+        'country_id',
+        'group_city_id',
         'county_id',
         'postal_code',
         'name_local',
@@ -46,6 +50,17 @@ class InoutCity extends Model
         'state_name_en',
         'manual_edit',
     ];
+
+    public function scopeForCityPicker(Builder $query, int $countryId): Builder
+    {
+        $query->where('country_id', $countryId);
+
+        if ($countryId === 7) {
+            $query->where('group_city_id', '>', 0);
+        }
+
+        return $query;
+    }
 
     /**
      * Offices
